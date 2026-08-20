@@ -124,24 +124,33 @@ button.reset:focus-visible{ outline:2px solid var(--elbow); outline-offset:2px; 
     <div class="controls">
       <div class="ctrl-group">
         <div class="ctrl-label"><span>Bar C &chi; (about world z)</span><span class="val" id="barCVal">10.0°</span></div>
-        <input type="range" id="barCInput" min="-35" max="35" value="10" step="0.5">
+        <input type="range" id="barCInput" min="-80" max="80" value="10" step="0.5">
       </div>
       <div class="ctrl-group">
         <div class="ctrl-label"><span>Bar D &omega; (about bar C's local x)</span><span class="val" id="barDVal">-5.0°</span></div>
-        <input type="range" id="barDInput" min="-35" max="35" value="-5" step="0.5">
+        <input type="range" id="barDInput" min="-80" max="80" value="-5" step="0.5">
+      </div>
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>Crank clamp (&plusmn;)</span><span class="val" id="crankLimitVal">120.0°</span></div>
+        <input type="range" id="crankLimitInput" min="0" max="180" value="120" step="1">
+      </div>
+      <div class="ctrl-group">
+        <div class="ctrl-label"><span>Crank clamp center</span><span class="val" id="crankCenterVal">20.0°</span></div>
+        <input type="range" id="crankCenterInput" min="-180" max="180" value="20" step="1">
       </div>
       <button class="reset" id="resetBtn">reset all</button>
 
       <div class="readout" id="readout"></div>
 
       <div class="note">
-        Bar C and bar D's angles (each clamped to <b>&plusmn;35&deg;</b> of upright) are the direct
-        inputs here. The 120mm bars' universal joint and the two <b>crank</b> angles (the 30mm bars)
-        are solved each frame to best satisfy bar D's tip staying exactly <b>42.5mm</b> from the cross
-        bar's midpoint (not touching it) and bar C staying perpendicular to it — watch
+        Bar C and bar D's angles (each clamped to <b>&plusmn;80&deg;</b> of upright) are the direct
+        inputs here. The 120mm bars' universal joint and the two <b>crank</b> angles (the 30mm bars,
+        clamped by the crank clamp sliders below) are solved each frame so the cross bar
+        stays exactly <b>parallel to the frontal (x-y) plane</b> (perpendicular to blue/z, free to rotate about z within that plane), and bar D's tip touches the cross bar's midpoint exactly (x and z
+        match exactly; the deliberate offset, currently 0mm, applies to y only) — watch
         <b>constraint error</b> for how far off that is once a given bar C/D pose can't reach an exact
-        fit. The cross bar's own length isn't forced to stay at 91mm either; its actual length is
-        reported, not enforced.
+        fit within these clamps. The cross bar's own length isn't forced to stay at 91mm either; its
+        actual length is reported, not enforced.
       </div>
     </div>
   </div>
@@ -277,28 +286,43 @@ button.reset:focus-visible{ outline:2px solid var(--elbow); outline-offset:2px; 
     return {tipC, tipD, dirC, dirD};
   }
 
-  // residual F(x) given fixed crank angles:
-  //  F0 = |tipD - midpoint(origTipB, copyTipB)| - 42.5  (bar D's tip held exactly 42.5mm from the cross bar's midpoint, not touching it)
-  //  F1 = dirC . crossBarDir (normalized)                 (the C+D arm held exactly perpendicular to the cross bar)
-  // The 91mm cross-bar-length itself is no longer forced — with every bar length fixed there's
-  // no free variable left to hit both the 42.5mm offset+perpendicular AND an exact 91mm, so it's
-  // left to fall out of the geometry and reported as-is (see render()).
+  // residual F(x) given fixed crank angles. x and z match the cross bar's midpoint exactly (no
+  // unintended sideways/forward-backward offset); only y carries the deliberate CROSS_TO_D_OFFSET.
+  // F3 keeps the cross bar aligned to the frontal (x-y, red/green) plane — perpendicular to
+  // world z (blue) — its z/front-back component must vanish, while it can still rotate about z
+  // within that plane:
+  //  F0 = tipD.x - midpoint(origTipB, copyTipB).x
+  //  F1 = (tipD.y - midpoint(origTipB, copyTipB).y) - CROSS_TO_D_OFFSET
+  //  F2 = tipD.z - midpoint(origTipB, copyTipB).z
+  //  F3 = (copyTipB - origTipB).z
+  //  F4 = dirD . crossBarDir (normalized)  (bar D held exactly perpendicular to the cross bar)
+  // The 91mm cross-bar-length itself is no longer forced — it's left to fall out of the
+  // geometry and reported as-is (see render()). This system is overdetermined, so a plain
+  // least-squares fit spreads error across every term equally — bar D ends up NOT actually
+  // touching the cross bar even though the touch target is 0. TOUCH_WEIGHT/PLANE_WEIGHT/
+  // PERP_WEIGHT make the solve prioritize touching, the frontal-plane alignment, and
+  // perpendicularity all equally, instead of trading one off against the others.
   //
   // Inverse variant: bar C and bar D are the fixed inputs; x = [theta, phi, crankOrig, crankCopy]
   // is what gets solved for instead.
-  const CROSS_TO_D_OFFSET = 42.5;
+  const CROSS_TO_D_OFFSET = 0;
+  const TOUCH_WEIGHT = 20;
+  const PLANE_WEIGHT = 20;
+  const PERP_WEIGHT = 20;
   function residual(x, barC, barD){
     const crankOrig = x[2], crankCopy = x[3];
     const origB = computeArm(BASE, x[0], x[1], crankOrig).tipB;
     const copyB = computeArm(COPY_OFFSET, x[0], x[1], crankCopy).tipB;
-    const {tipD, dirC} = computeCD(barC, barD);
+    const {tipD, dirD} = computeCD(barC, barD);
     const mid = scale(add(origB, copyB), 0.5);
     const crossVec = sub(copyB, origB);
     const crossLen = norm(crossVec);
-    const crossHat = crossLen > 1e-6 ? scale(crossVec, 1/crossLen) : [0,0,1];
-    const perpTerm = dot(dirC, crossHat);
-    const distTerm = norm(sub(tipD, mid)) - CROSS_TO_D_OFFSET;
-    return [distTerm, perpTerm];
+    const crossHat = crossLen > 1e-6 ? scale(crossVec, 1/crossLen) : [1,0,0];
+    const perpTerm = dot(dirD, crossHat);
+    return [
+      TOUCH_WEIGHT*(tipD[0]-mid[0]), TOUCH_WEIGHT*((mid[1]-tipD[1])-CROSS_TO_D_OFFSET), TOUCH_WEIGHT*(tipD[2]-mid[2]),
+      PLANE_WEIGHT*crossVec[2], PERP_WEIGHT*perpTerm
+    ];
   }
 
   // solve an NxN linear system Ax=b via Gaussian elimination with partial pivoting
@@ -321,13 +345,23 @@ button.reset:focus-visible{ outline:2px solid var(--elbow); outline-offset:2px; 
 
   function costOf(F){ let s=0; for (let i=0; i<F.length; i++) s += F[i]*F[i]; return 0.5*s; }
 
+  // Cranks are kept within [crankCenter-crankLimit, crankCenter+crankLimit] (both user-
+  // adjustable via the "Crank clamp" and "Crank clamp center" sliders). theta/phi are
+  // unbounded. Clamped as a hard box constraint (projected each LM step), so once a bar C/D
+  // pose needs a crank outside this range to hit the constraints exactly, those constraints
+  // stop being exactly satisfiable and the solver reports its closest fit.
+  function clampX(x, crankLimit, crankCenter){
+    const lo = crankCenter - crankLimit, hi = crankCenter + crankLimit;
+    return [x[0], x[1], Math.max(lo, Math.min(hi, x[2])), Math.max(lo, Math.min(hi, x[3]))];
+  }
+
   // Levenberg-Marquardt least-squares: minimizes ||residual||^2, since the constraints (bar D
   // pinned to the cross bar's midpoint, bar C perpendicular to the cross bar) don't have an
   // exact solution for every bar C/D pose given these bar lengths — this always settles on the
   // closest achievable pose instead of freezing, and the leftover error is reported honestly.
-  function lmMinimize(x0, barC, barD){
+  function lmMinimizeOnce(x0, barC, barD, crankLimit, crankCenter){
     const n = x0.length;
-    let x = x0.slice();
+    let x = clampX(x0.slice(), crankLimit, crankCenter);
     let F = residual(x, barC, barD);
     let c = costOf(F);
     let lambda = 1e-2;
@@ -354,7 +388,7 @@ button.reset:focus-visible{ outline:2px solid var(--elbow); outline-offset:2px; 
         const b = JtF.map(v=>-v);
         const dx = solveLinearN(A, b);
         if (!dx){ lambda *= 10; continue; }
-        const xn = x.map((v,i)=>v+dx[i]);
+        const xn = clampX(x.map((v,i)=>v+dx[i]), crankLimit, crankCenter);
         const Fn = residual(xn, barC, barD);
         const cn = costOf(Fn);
         if (cn < c){ x=xn; F=Fn; c=cn; lambda=Math.max(lambda*0.5, 1e-8); improved=true; break; }
@@ -362,17 +396,42 @@ button.reset:focus-visible{ outline:2px solid var(--elbow); outline-offset:2px; 
       }
       if (!improved || c < 1e-10) break;
     }
-    return {x, F, resid: Math.sqrt(2*c)};
+    return {x, F, resid: Math.sqrt(2*c), cost: c};
+  }
+
+  // Multi-start wrapper: this is a genuinely non-convex problem with multiple local minima
+  // (e.g. a "crank inverted but perpendicular" basin vs. a "crank normal but not perpendicular"
+  // basin) — a single warm-started solve can get stuck in whichever basin the previous frame
+  // happened to land in, and small changes elsewhere (like the clamp) can kick it into a
+  // different one unpredictably. Trying several seeds each frame and keeping the best result
+  // makes the solve consistent regardless of history.
+  function lmMinimize(x0, barC, barD, crankLimit, crankCenter){
+    const seeds = [
+      x0,
+      [0,0,crankCenter,crankCenter],
+      [0,0, x0[3], x0[2]],
+      [0,0, 2*crankCenter-x0[2], x0[3]],
+      [0,0, x0[2], 2*crankCenter-x0[3]],
+      [Math.PI/6, -Math.PI/6, x0[2], x0[3]],
+    ];
+    let best = null;
+    for (const seed of seeds){
+      const r = lmMinimizeOnce(seed, barC, barD, crankLimit, crankCenter);
+      if (!best || r.cost < best.cost) best = r;
+    }
+    return best;
   }
 
   // warm-started solution, persisted across frames for continuity
   let solved = [0, 0, 30*Math.PI/180, -30*Math.PI/180]; // [theta, phi, crankOrig, crankCopy]
 
-  function render(barCDeg, barDDeg){
+  function render(barCDeg, barDDeg, crankLimitDeg, crankCenterDeg){
     const colors = style(['--joint','--elbow','--ink','--sub','--grid','--panel']);
     const barC = barCDeg*Math.PI/180, barD = barDDeg*Math.PI/180;
+    const crankLimit = crankLimitDeg*Math.PI/180;
+    const crankCenter = crankCenterDeg*Math.PI/180;
 
-    const result = lmMinimize(solved, barC, barD);
+    const result = lmMinimize(solved, barC, barD, crankLimit, crankCenter);
     solved = result.x;
     const [theta, phi, crankOrig, crankCopy] = solved;
 
@@ -396,41 +455,58 @@ button.reset:focus-visible{ outline:2px solid var(--elbow); outline-offset:2px; 
     const crossLen = norm(sub(copy.tipB, orig.tipB));
     drawLine(orig.tipB, copy.tipB, '#9a4fc5', 3);
 
-    const {tipC, tipD} = computeCD(barC, barD);
+    const {tipC, tipD, dirD} = computeCD(barC, barD);
     drawDot(BASE_C, '#c53f3f', 5);
     drawLine(BASE_C, tipC, '#c53f3f', 3);
     drawDot(tipC, '#c53f3f', 4.5);
     drawLine(tipC, tipD, '#c58f3f', 3);
     drawDot(tipD, '#c58f3f', 4.5);
 
+    // honest, unweighted diagnostics for the readout (result.resid mixes in TOUCH_WEIGHT/
+    // PERP_WEIGHT, which would misleadingly inflate the displayed number)
+    const mid = scale(add(orig.tipB, copy.tipB), 0.5);
+    const touchGap = norm(sub(tipD, mid));
+    const crossVecD = sub(copy.tipB, orig.tipB);
+    const crossLenD = norm(crossVecD) || 1;
+    const perpDeg = Math.abs(90 - Math.acos(Math.max(-1,Math.min(1, dot(dirD, scale(crossVecD, 1/crossLenD)))))*180/Math.PI);
+
     return {
       readoutRows: [
-        ['theta (solved)', `${(theta*180/Math.PI).toFixed(1)}°`, false],
-        ['phi (solved)', `${(phi*180/Math.PI).toFixed(1)}°`, false],
+        ['theta (solved)', `${normDeg(theta*180/Math.PI).toFixed(1)}°`, false],
+        ['phi (solved)', `${normDeg(phi*180/Math.PI).toFixed(1)}°`, false],
         ['crank orig (solved)', `${normDeg(crankOrig*180/Math.PI).toFixed(1)}°`, false],
         ['crank copy (solved)', `${normDeg(crankCopy*180/Math.PI).toFixed(1)}°`, false],
         ['cross bar len (derived)', `${crossLen.toFixed(2)}mm`, false],
         ['tip B', `${orig.tipB.map(v=>v.toFixed(1)).join(', ')}`, false],
         ['copy tip B', `${copy.tipB.map(v=>v.toFixed(1)).join(', ')}`, false],
         ['tip D', `${tipD.map(v=>v.toFixed(1)).join(', ')}`, false],
-        ['constraint error', `${result.resid.toFixed(2)}`, result.resid > 1],
+        ['touch gap (bar D to midpoint)', `${touchGap.toFixed(2)}mm`, touchGap > 1],
+        ['bar D perpendicularity error', `${perpDeg.toFixed(2)}°`, perpDeg > 1],
       ]
     };
   }
 
   const barCInput = document.getElementById('barCInput');
   const barDInput = document.getElementById('barDInput');
+  const crankLimitInput = document.getElementById('crankLimitInput');
+  const crankCenterInput = document.getElementById('crankCenterInput');
   const barCVal = document.getElementById('barCVal');
   const barDVal = document.getElementById('barDVal');
+  const crankLimitVal = document.getElementById('crankLimitVal');
+  const crankCenterVal = document.getElementById('crankCenterVal');
   const readoutEl = document.getElementById('readout');
 
   function update(){
-    const bc = parseFloat(barCInput.value), bd = parseFloat(barDInput.value);
+    const bc = parseFloat(barCInput.value), bd = parseFloat(barDInput.value),
+          cl = parseFloat(crankLimitInput.value), cc = parseFloat(crankCenterInput.value);
     barCVal.textContent = bc.toFixed(1)+'°';
     barDVal.textContent = bd.toFixed(1)+'°';
-    const {readoutRows} = render(bc, bd);
+    crankLimitVal.textContent = cl.toFixed(1)+'°';
+    crankCenterVal.textContent = cc.toFixed(1)+'°';
+    const {readoutRows} = render(bc, bd, cl, cc);
     let html = `<div class="k">bar C</div><div class="v">${bc.toFixed(1)}°</div>` +
                `<div class="k">bar D</div><div class="v">${bd.toFixed(1)}°</div>` +
+               `<div class="k">crank clamp</div><div class="v">${cc.toFixed(1)}&plusmn;${cl.toFixed(1)}°</div>` +
                `<div class="divider"></div>`;
     for (const [k,v,bad] of readoutRows){
       html += `<div class="k">${k}</div><div class="v${bad?' bad':''}">${v}</div>`;
@@ -440,8 +516,11 @@ button.reset:focus-visible{ outline:2px solid var(--elbow); outline-offset:2px; 
 
   barCInput.addEventListener('input', update);
   barDInput.addEventListener('input', update);
+  crankCenterInput.addEventListener('input', update);
+  crankLimitInput.addEventListener('input', update);
   document.getElementById('resetBtn').addEventListener('click', ()=>{
-    barCInput.value = 10; barDInput.value = -5; solved = [0,0,30*Math.PI/180,-30*Math.PI/180]; update();
+    barCInput.value = 10; barDInput.value = -5; crankLimitInput.value = 120; crankCenterInput.value = 20;
+    solved = [0,0,30*Math.PI/180,-30*Math.PI/180]; update();
   });
 
   // ---- orbit drag + wheel zoom ----
