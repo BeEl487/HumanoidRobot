@@ -213,6 +213,25 @@ def _add_head_camera(scene: mujoco.MjSpec) -> None:
     )
 
 
+def _add_imu_sensor(scene: mujoco.MjSpec) -> None:
+    """Gyro site 'IMU' fixed to torso_link (MuJoCo-only, same reasoning as _add_head_camera --
+    sites/sensors aren't part of what the real robot's future ikpy-based kinematics needs, so this
+    lives entirely in the MJCF layer). Site position was picked in the dashboard's 3D view at
+    world (-0.0051, -0.0387, 1.0713); converted to torso_link's local frame by subtracting the
+    robot mount body's world offset (scene.xml's "mount" body, pos 0 0 0.92) -- torso_link has no
+    additional offset/rotation from base_link (URDF's base_to_torso joint is identity)."""
+    scene.body("torso_link").add_site(
+        name="IMU",
+        pos=[-0.0051, -0.0387, 0.1513],
+    )
+    scene.add_sensor(
+        name="IMU_gyro",
+        type=mujoco.mjtSensor.mjSENS_GYRO,
+        objtype=mujoco.mjtObj.mjOBJ_SITE,
+        objname="IMU",
+    )
+
+
 def _load_scene_config() -> dict:
     with open(SCENE_CONFIG_PATH, encoding="utf-8") as f:
         return yaml.safe_load(f)
@@ -520,6 +539,7 @@ def build_spec(
         scene.add_exclude(bodyname1=f"{side}_shoulder_yaw_link", bodyname2=f"{side}_upper_arm_link")
 
     _add_head_camera(scene)
+    _add_imu_sensor(scene)
 
     if task == "suction_pick_place":
         _neutralize_gripper_fingers(scene)

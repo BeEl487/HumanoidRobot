@@ -1,0 +1,29 @@
+# PPO hyperparameters for the camera_approach_only project (distance-to-cube-only reward ablation,
+# see config/camera_approach_only_env.yaml). Started from camera_pick_place's rgbd_pp_v21 values
+# (simulation/config/camera_rgbd_pick_place_train.yaml) as a known-reasonable starting point for
+# this same observation/action space -- not yet independently tuned for the simplified reward.
+n_envs: 6
+total_timesteps: 2000000
+log_freq: 5000
+eval_freq: 20000
+eval_interval_seconds: 600  # ...or this many wall-clock seconds since the last cycle, whichever
+# comes first (RGBDArtifactCallback._on_step) -- also triggerable on demand via the dashboard's
+# "Checkpoint now" button. Set to null/~ to disable and rely on eval_freq/video_freq alone. Raised
+# 300 -> 600 (user request: update roughly every 10 min of wall clock, not tied to a step count,
+# since fps varies a lot run to run) -- also matters more now that the timing bug where this fired
+# almost continuously (see rgbd_automation.py's _on_step comment) is fixed, so this value is now
+# actually respected as a real ~10-minute cadence instead of being swamped by back-to-back cycles.
+analysis_freq: 60000
+stall_window_steps: 45000
+n_eval_episodes: 10
+video_freq: 20000
+learning_rate: 0.0003
+n_steps: 128
+batch_size: 64
+ent_coef: 0.003
+features_dim: 128
+device: auto
+policy_kwargs:
+  net_arch:
+    pi: [128, 128]
+    vf: [128, 128]

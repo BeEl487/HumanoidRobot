@@ -1,12 +1,12 @@
 # Teensy 4.1 — low-level motor controller
 
-Firmware for the Teensy 4.1 that sits between the Jetson and the 8 MKS ODrive Minis.
+Firmware for the Teensy 4.1 that sits between the Le Potato and the 8 MKS ODrive Minis.
 
 Responsibilities:
 - Drive 3 CAN buses (arm 1, arm 2, torso gimbal — see [../../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md#4-low-level-control--teensy-41))
 - Speak ODrive CANSimple (+ this fork's encoder/Iq extensions) to each ODrive Mini
 - Read the 2 gimbal CANcoders
-- Bridge joint commands/telemetry to the Jetson over USB
+- Bridge joint commands/telemetry to the Le Potato over USB
 
 ## Current status
 
@@ -14,8 +14,11 @@ Responsibilities:
 Receive-only — proves the physical CAN link to one ODrive Mini works before anything is ever
 transmitted to it. See the file header for assumptions/limitations/failure modes.
 
-The Teensy↔Jetson host protocol (custom serial vs. micro-ROS) is still an open decision — see
-the architecture doc's Open Questions checklist — but is not needed for this milestone.
+The Teensy↔Le Potato host protocol is now decided: newline-delimited JSON over USB serial, see
+[../../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md#4-low-level-control--teensy-41) and
+[../../deploy/le_potato/robot/teensy_link.py](../../deploy/le_potato/robot/teensy_link.py) for the message
+shapes. Not needed for this milestone, but is the next protocol layer to implement here once all
+3 buses are listening.
 
 ## Build & flash
 

@@ -11,6 +11,10 @@ n_envs: 6
 total_timesteps: 2000000
 log_freq: 5000
 eval_freq: 20000
+eval_interval_seconds: 600  # ...or this many wall-clock seconds since the last cycle, whichever
+# (300 -> 600: user request, roughly every 10 min of wall clock rather than tied to a step count)
+# comes first (RGBDArtifactCallback._on_step) -- also triggerable on demand via the dashboard's
+# "Checkpoint now" button. Set to null/~ to disable and rely on eval_freq/video_freq alone.
 analysis_freq: 60000
 stall_window_steps: 45000
 n_eval_episodes: 10

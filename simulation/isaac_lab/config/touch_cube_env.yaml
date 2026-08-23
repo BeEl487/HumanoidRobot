@@ -1,0 +1,62 @@
+# Minimal task: single arm, only goal is to touch the cube (episode ends the instant it does).
+# No suction, no lift/carry/place -- a deliberately small first rung, chosen specifically because
+# the full pick_place task's milestone ladder (approach -> attach -> carry -> release) has, per
+# TRAINING_LOG.md's whole history on the MuJoCo side, taken many iterations even to get the very
+# first stage (contact) reliably learned. This task isolates exactly that first stage so the new
+# Isaac Lab pipeline (GPU-batched PhysX, converted USD asset, DirectRLEnv) can be validated
+# end-to-end -- data actually flowing through PPO, checkpoints saving, reward improving -- on the
+# fastest, least ambiguous task possible, before spending real wall-clock time on pick_place.
+
+active_arm: right
+episode_max_steps: 150  # 7.5s at 20Hz control -- touching is a much shorter-horizon skill than
+# pick_place's 600-step budget; no reason to give a "just reach out and touch it" task 4x that.
+
+ready_pose_rad:
+  shoulder_yaw: 0.0
+  shoulder_pitch: -1.0472
+  shoulder_roll: 0.6981
+  elbow: 1.0472
+
+# No ContactSensor wired up yet (see PickPlaceEnv's own _is_suction_touching stub note) --
+# "touching" here is approximated as EE-to-cube distance below this threshold, not a real PhysX
+# contact query. Simple and sufficient for this task's purpose (validating the training pipeline),
+# not a claim of physical fidelity -- revisit with a real isaaclab.sensors.ContactSensor if this
+# task is used for anything beyond a pipeline smoke test.
+touch_distance_m: 0.05
+
+reward:
+  distance_weight: -3.0   # per meter of EE-to-cube distance, every step (mirrors pick_place's own
+  # distance_weight -- a continuous potential, no camping benefit, see pick_place_rewards.py's
+  # module docstring for why this shape was chosen over a raw distance bonus).
+  touch_bonus: 20.0        # one-time, paid once on the step distance first crosses touch_distance_m
+  step_penalty: -0.01
+  wasted_motion_weight: -0.05  # per unit of ||action - prev_action||, discourages jittery motion
+
+scene:
+  cube_spawn_center: [0.16, 0.0]   # roughly centered in front of the arm, within ready-pose reach
+  cube_spawn_radius_m: 0.08         # cube spawns uniformly within this XY radius each episode --
+  # forces the policy to actually reach for wherever the cube is, not just replay one fixed motion
+  cube_height_m: 0.82
+  table_top_z: 0.78
+
+# SB3 PPO hyperparameters (train.py reads this same file for both env + training config).
+n_envs: 2048          # GPU-batched -- see pick_place_env_cfg.py's SimulationCfg.device note.
+total_timesteps: 3000000  # raised from 500000 (2026-08-20): the 500k run only produced 8 PPO
+# update iterations -- not enough data to judge a real convergence trend (ep_len_mean moved
+# 67->150 across those 8 points, could easily be noise this early). 3M gives ~46 iterations at the
+# same rollout size, a much more meaningful sample before concluding anything about task
+# difficulty vs. hyperparameters. At the ~14000 fps this task ran at, this is still only a few
+# minutes of wall-clock time, not a multi-hour commitment.
+learning_rate: 0.0003
+n_steps: 32           # rollout buffer = n_steps * n_envs = 65536 -- plenty even at a small n_steps
+# given num_envs is already very large (matches GPU-batched-env convention of small n_steps/large
+# n_envs, vs. pick_place's original CPU SubprocVecEnv convention of large n_steps/small n_envs).
+batch_size: 8192
+ent_coef: 0.005
+device: cuda
+policy_kwargs:
+  net_arch:
+    pi: [64, 64]
+    vf: [64, 64]
+eval_freq: 100000
+n_eval_episodes: 10

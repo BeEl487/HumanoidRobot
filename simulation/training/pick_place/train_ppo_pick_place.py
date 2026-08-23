@@ -52,8 +52,10 @@ SIM_ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
 sys.path.insert(0, str(SIM_ROOT))
 sys.path.insert(0, str(SIM_ROOT / "scripts"))
 
+from sim_env.domain_randomization import randomize_lighting  # noqa: E402
 from sim_env.suction_pick_place_env import SuctionPickPlaceEnv, ENV_CONFIG_PATH  # noqa: E402
 from generate_pick_place_dashboard import generate_dashboard  # noqa: E402
+from training.live_status import clear_live_status, write_live_frame, write_live_status  # noqa: E402
 import self_monitor  # noqa: E402
 
 CONFIG_PATH = SIM_ROOT / "config" / "train_pick_place_ppo.yaml"
@@ -63,6 +65,13 @@ EXT_CAM_LOOKAT = [0.16, 0.0, 0.78]
 EXT_CAM_DISTANCE = 0.85
 EXT_CAM_AZIMUTH = 140
 EXT_CAM_ELEVATION = -25
+
+# Live Training View support (RUN_CONVENTION.md #3/#4) -- this task is state-only (no camera in
+# the observation), so the only live feed is the same fixed external 3rd-person view checkpoint
+# videos already use, not a robot sensor.
+LIVE_TICK_SECONDS = 0.15  # ~6-7 updates/sec -- 0.33 read as not fast enough for a "live" view
+LIVE_RESET_SECONDS = 10.0
+LIVE_CAMERAS = ("external",)
 
 
 def make_env():
@@ -216,11 +225,17 @@ class PeriodicArtifactCallback(BaseCallback):
         self, run_dir: pathlib.Path, eval_freq: int, n_eval_episodes: int, total_timesteps: int,
         start_attached_prob_initial: float | None = None, start_attached_prob_final: float | None = None,
         log_freq: int = 5000, analysis_freq: int = 400000, stall_window_steps: int = 300000,
-        verbose: int = 1,
+        eval_interval_seconds: float | None = 300.0, verbose: int = 1,
     ):
         super().__init__(verbose)
         self.run_dir = run_dir
         self.eval_freq = eval_freq
+        # Wall-clock trigger for the checkpoint/eval/video cycle, alongside the step-count one
+        # above -- whichever fires first runs a cycle (see _on_step). None disables it, falling
+        # back to eval_freq alone. Steps-per-wall-second varies a lot with n_envs/hardware/task
+        # cost, so a fixed step count can mean "every 40s" on one run and "every 20min" on another;
+        # time-based gives a cadence you can actually reason about regardless of throughput.
+        self.eval_interval_seconds = eval_interval_seconds
         self.n_eval_episodes = n_eval_episodes
         self.total_timesteps = total_timesteps
         self.start_attached_prob_initial = start_attached_prob_initial
@@ -231,9 +246,13 @@ class PeriodicArtifactCallback(BaseCallback):
         self.checkpoints_dir = run_dir / "checkpoints"
         self.videos_dir = run_dir / "videos"
         self.manifest_path = run_dir / "manifest.json"
+        # Dashboard "Checkpoint now" button (process_control.request_checkpoint) touches this file;
+        # polled once per _on_step and consumed (deleted) the moment it's seen.
+        self.checkpoint_request_path = run_dir / "CHECKPOINT_REQUEST.flag"
         self.checkpoints_dir.mkdir(parents=True, exist_ok=True)
         self.videos_dir.mkdir(parents=True, exist_ok=True)
         self._last_cycle_step = 0
+        self._last_cycle_time = time.time()
         self._last_anneal_step = 0
         self._last_log_step = 0
         self._last_analysis_step = 0
@@ -258,7 +277,76 @@ class PeriodicArtifactCallback(BaseCallback):
         self._fps_last_step = 0
         self._current_fps: float | None = None
 
+        # Live Training View support: a persistent single env + renderer, separate from the
+        # SubprocVecEnv training workers, stepped with the model's *current* in-memory weights
+        # once a second so the dashboard can watch the literal policy being optimized right now
+        # rather than a reloaded checkpoint. Reset at least every LIVE_RESET_SECONDS so a stalled
+        # episode never leaves the view frozen. Mirrors rgbd_automation.py's RGBDArtifactCallback.
+        self._live_env = SuctionPickPlaceEnv(eval_mode=True)
+        self._live_renderer = mujoco.Renderer(self._live_env.unwrapped.model, height=480, width=640)
+        self._live_ext_cam = mujoco.MjvCamera()
+        mujoco.mjv_defaultFreeCamera(self._live_env.unwrapped.model, self._live_ext_cam)
+        self._live_ext_cam.lookat, self._live_ext_cam.distance = EXT_CAM_LOOKAT, EXT_CAM_DISTANCE
+        self._live_ext_cam.azimuth, self._live_ext_cam.elevation = EXT_CAM_AZIMUTH, EXT_CAM_ELEVATION
+        # Captured once, before any randomization -- randomize_lighting jitters around this fixed
+        # baseline rather than the light's current position so repeated resets over a long-running
+        # live session can't compound into unbounded drift.
+        self._live_light_nominal_pos = self._live_env.unwrapped.model.light_pos[0].copy()
+        self._live_obs = self._live_reset(seed=0)
+        self._live_episode_started = datetime.datetime.now(datetime.timezone.utc)
+        self._live_reward = 0.0
+        self._live_last_tick = 0.0
+
+    def _live_reset(self, seed: int | None = None):
+        """Object pose/friction/mass are already re-randomized on every SuctionPickPlaceEnv.reset()
+        call regardless of seed; this adds lighting on top for the live view -- this task's policy
+        is state-only so lighting doesn't affect it, but the rendered live frame is watched by a
+        human, and varying it keeps a long live session from looking static."""
+        obs, _ = self._live_env.reset(seed=seed)
+        randomize_lighting(
+            self._live_env.unwrapped.model, self._live_env.unwrapped._rng, self._live_light_nominal_pos,
+        )
+        return obs
+
+    def _live_tick(self) -> None:
+        now = time.time()
+        if now - self._live_last_tick < LIVE_TICK_SECONDS:
+            return
+        self._live_last_tick = now
+
+        force_reset = (
+            datetime.datetime.now(datetime.timezone.utc) - self._live_episode_started
+        ).total_seconds() >= LIVE_RESET_SECONDS
+        if force_reset:
+            self._live_obs = self._live_reset()
+            self._live_episode_started = datetime.datetime.now(datetime.timezone.utc)
+            self._live_reward = 0.0
+
+        # Advance roughly LIVE_TICK_SECONDS of simulated robot time per tick (scaled off control_hz,
+        # capped) so the depicted motion tracks real time regardless of tick cadence -- only the
+        # last frame is rendered, keeping render cost to one frame per tick regardless.
+        steps = max(1, min(round(self._live_env.unwrapped.control_hz * LIVE_TICK_SECONDS), 60))
+        info, reward = {}, 0.0
+        for _ in range(steps):
+            action, _ = self.model.predict(self._live_obs, deterministic=False)
+            self._live_obs, reward, terminated, truncated, info = self._live_env.step(action)
+            self._live_reward += reward
+            if terminated or truncated:
+                self._live_obs = self._live_reset()
+                self._live_episode_started = datetime.datetime.now(datetime.timezone.utc)
+                self._live_reward = 0.0
+
+        self._live_renderer.update_scene(self._live_env.unwrapped.data, camera=self._live_ext_cam)
+        frame = _draw_stats_overlay(self._live_renderer.render(), self.num_timesteps, info, reward)
+        write_live_frame(self.run_dir, "external", frame)
+        write_live_status(
+            self.run_dir, sim_engine="mujoco", step=self.num_timesteps,
+            cameras=list(LIVE_CAMERAS), episode_started=self._live_episode_started,
+        )
+
     def _on_step(self) -> bool:
+        self._live_tick()
+
         if self.start_attached_prob_initial is not None and (
             self.num_timesteps - self._last_anneal_step >= self.ANNEAL_FREQ
         ):
@@ -294,9 +382,30 @@ class PeriodicArtifactCallback(BaseCallback):
             if stop:
                 return False
 
-        if self.num_timesteps - self._last_cycle_step >= self.eval_freq:
+        due_by_steps = self.num_timesteps - self._last_cycle_step >= self.eval_freq
+        due_by_time = (
+            self.eval_interval_seconds is not None
+            and time.time() - self._last_cycle_time >= self.eval_interval_seconds
+        )
+        requested = self._checkpoint_requested()
+        if due_by_steps or due_by_time or requested:
             self._last_cycle_step = self.num_timesteps
             self._run_cycle()
+            # Stamped after _run_cycle() finishes, not before -- see rgbd_automation.py's identical
+            # fix/comment (this callback has the same due_by_time pattern). Stamping beforehand lets
+            # due_by_time re-trigger almost immediately on the next _on_step whenever a cycle itself
+            # takes longer than eval_interval_seconds, starving real training between cycles.
+            self._last_cycle_time = time.time()
+        return True
+
+    def _checkpoint_requested(self) -> bool:
+        """Consumes the dashboard's "Checkpoint now" request flag (see __init__) if present."""
+        if not self.checkpoint_request_path.is_file():
+            return False
+        try:
+            self.checkpoint_request_path.unlink()
+        except OSError:
+            pass
         return True
 
     def _log_metrics_row(self, latest_info: dict) -> None:
@@ -397,6 +506,9 @@ class PeriodicArtifactCallback(BaseCallback):
         if self._last_cycle_step != self.num_timesteps:
             self._last_cycle_step = self.num_timesteps
             self._run_cycle(is_final=True)
+        self._live_renderer.close()
+        self._live_env.close()
+        clear_live_status(self.run_dir)
 
     def _run_cycle(self, is_final: bool = False) -> None:
         step = self.num_timesteps
@@ -425,6 +537,7 @@ class PeriodicArtifactCallback(BaseCallback):
             manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
         manifest["checkpoints"] = [e for e in manifest.get("checkpoints", []) if e["step"] != step] + [entry]
         manifest["checkpoints"].sort(key=lambda e: e["step"])
+        manifest["sim_engine"] = "mujoco"
         manifest["total_timesteps_target"] = self.total_timesteps
         manifest["last_updated"] = entry["timestamp"]
         self.manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -506,6 +619,7 @@ def train(
         start_attached_prob_initial=anneal_initial, start_attached_prob_final=anneal_final,
         log_freq=cfg.get("log_freq", 5000), analysis_freq=cfg.get("analysis_freq", 400000),
         stall_window_steps=cfg.get("stall_window_steps", 300000),
+        eval_interval_seconds=cfg.get("eval_interval_seconds", 300.0),
     )
     model.learn(total_timesteps=timesteps, callback=callback, tb_log_name=name)
 

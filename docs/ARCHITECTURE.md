@@ -2,7 +2,7 @@
 
 **Status:** early build, top half only (torso + 2 arms on a gimbal). No legs, no hands yet.
 Currently in Phase 1: scripted kinematic control (see §8).
-**Last updated:** 2026-08-02
+**Last updated:** 2026-08-23
 
 > **Keep this file current.** This is the single source of truth for the robot's hardware and
 > software design. Any time an actuator, sensor, wiring assignment, power decision, comms
@@ -132,22 +132,28 @@ off-device, deploy trained policies back onto the robot for on-device inference.
   | CAN 3 | Torso gimbal (+ future additions) | 2, plus the 2 gimbal CANcoders |
 - Role: real-time joint-level control — issues CAN commands to the ODrives, reads back
   heartbeat/encoder/Iq telemetry and CANcoder position, and bridges to the Jetson over USB.
-- **Teensy ↔ Jetson link protocol: not yet decided.** Candidates on the table:
-  - Custom USB-serial (CDC) framing, Teensy as a dumb relay/command executor
-  - micro-ROS over the USB serial transport, Teensy as a native ROS 2 node
-  - Decision is open — resolve before writing the firmware's host-communication layer.
+- **Teensy ↔ Le Potato link protocol (2026-08-23): resolved — newline-delimited JSON over USB
+  serial (CDC)**, Teensy as a dumb relay/command executor. Chosen for simplicity/debuggability
+  over micro-ROS, matching the Phase 1 "keep it simple, iterate later" approach (§8). Message
+  shapes are documented in `deploy/le_potato/robot/teensy_link.py`. **Not yet implemented on the Teensy
+  side** — `firmware/teensy/src/main.cpp` is still a receive-only CAN listener milestone; the
+  host-communication layer (reading this protocol, executing `set_targets` over CAN, replying
+  with telemetry) is unwritten firmware work.
 
-## 5. High-level compute — Jetson Nano
+## 5. High-level compute — Le Potato
 
-- Connects to the Teensy 4.1 via USB.
-- **Exact Jetson model not yet confirmed** (original Jetson Nano vs. Orin Nano vs. other). This
-  matters a lot: JetPack version, CUDA/TensorRT capability, and camera interface all differ
-  significantly between them. Confirm before assuming a JetPack version or inference runtime.
-- Role: perception (camera capture), running the trained policy for **on-device inference only**,
-  sending resulting joint targets down to the Teensy.
+- **2026-08-23: compute board changed from Jetson Nano to Le Potato (Libre Computer
+  AML-S905X-CC).** Connects to the Teensy 4.1 via USB, same role the Jetson would have had.
+  Note this is a **weaker board with no CUDA/TensorRT** — fine for Phase 1 scripted kinematic
+  control (§8), but on-device policy inference (Phase 2+) will need re-evaluating once that's
+  closer: either the Le Potato runs a CPU-only runtime (e.g. ONNX Runtime) for small policies, or
+  a GPU-capable board gets reintroduced alongside it. Revisit before Phase 2 starts.
+- Role: perception (camera capture, once §7 is decided), running the trained policy for
+  **on-device inference only**, sending resulting joint targets down to the Teensy. Serves live
+  robot state (joint telemetry, bus voltage, current draw) to a separate viewer/controller app
+  over the LAN — see `deploy/le_potato/README.md` and `deploy/viewer/README.md`.
 - **Not used for training.** Training happens on a separate PC or cloud GPU; only trained weights
-  are deployed to the Jetson. (If the Jetson turns out to be the original 4GB Nano, this is a
-  hard requirement, not just a preference — that board cannot realistically train modern models.)
+  are deployed to the Le Potato.
 
 ## 6. Power system
 
@@ -235,8 +241,10 @@ off-device, deploy trained policies back onto the robot for on-device inference.
 Update this list as items get resolved — move resolved items into the relevant section above
 instead of just deleting them.
 
-- [ ] Teensy ↔ Jetson comms protocol (custom serial vs. micro-ROS)
-- [ ] Exact Jetson model (original Nano vs. Orin Nano vs. other)
+- [x] Teensy ↔ Le Potato comms protocol — newline-delimited JSON over USB serial (§4), Le Potato
+      side implemented in `deploy/le_potato/`; **Teensy-side firmware for this protocol still unwritten**
+- [ ] GPU-capable inference path for Phase 2+ — Le Potato has no CUDA/TensorRT (§5); decide
+      CPU-runtime-on-Le-Potato vs. reintroducing a GPU board once Phase 2 gets closer
 - [ ] Camera setup (count / type / mounting)
 - [ ] Actual per-axis CAN node ID assignments (repo sample suggests increments of 2)
 - [ ] Actual motor model(s) and confirmed pole pairs / current limits per axis
@@ -282,3 +290,19 @@ informs real hardware decisions).
 See `simulation/README.md` for scope and setup, and `simulation/docs/ASSUMPTIONS.md` for the full
 log of every estimated dimension/mass/limit/spec used, since none of this repo's real measurements
 exist yet (per §9 above).
+
+**camera_approach_only project (2026-08-21):** `simulation/training/camera_approach_only/` is a
+separate reward ablation of the RGB-D camera pick-place task -- same env/physics as
+`camera_pick_place`, but every reward term except EE-to-cube distance is zeroed
+(`simulation/config/camera_approach_only_env.yaml`), isolating whether the full milestone-ladder
+reward was itself confounding approach behavior. Its own runs directory/project in Training
+Mission Control, not a continuation of `camera_pick_place`'s `rgbd_pp_v*` history.
+
+**Isaac Sim / Isaac Lab port (2026-08-19):** `simulation/isaac_lab/` re-implements the same three
+tasks (suction pick-place, RGB-D pick-place, dual-arm bin sorting) on Isaac Sim (PhysX) + Isaac
+Lab, GPU-batched across thousands of parallel envs instead of MuJoCo's CPU `SubprocVecEnv`
+workers, while staying on Stable-Baselines3 PPO so the existing hyperparameter tuning history
+carries over. Additive, not a replacement — the MuJoCo track above still holds every trained
+checkpoint and remains the active track; the Isaac Lab code has not been run against a real Isaac
+Sim install in this repo (none is set up here) and should be treated as a structured starting
+point. See `simulation/isaac_lab/README.md` for the asset-conversion/API-fidelity caveats.

@@ -1,11 +1,9 @@
-# Jetson — high-level compute
+# jetson — superseded
 
-Runs on the Jetson (exact model TBD, see [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md#5-high-level-compute--jetson-nano)), connected to the Teensy 4.1 over USB.
+**2026-08-23: the compute board changed from Jetson to Le Potato.** See
+[../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md) §5 for why. The actual
+control code now lives in [../deploy/le_potato/](../deploy/le_potato/) and the
+viewer/controller app in [../deploy/viewer/](../deploy/viewer/).
 
-Responsibilities:
-- Camera capture / perception (camera setup TBD)
-- Run trained policies for on-device **inference only** — training happens off-device
-- Send joint targets to the Teensy, receive telemetry back
-
-No code yet — depends on the Teensy↔Jetson protocol decision and the learning-approach decision,
-both tracked in the architecture doc's Open Questions checklist.
+This folder is kept only so old links don't 404; no code should be added
+here.

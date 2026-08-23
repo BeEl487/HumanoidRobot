@@ -166,12 +166,14 @@ def randomize_cube_physics(model: mujoco.MjModel, rng: np.random.Generator) -> N
     model.body_mass[body_id] = new_mass
 
 
-def randomize_lighting(model: mujoco.MjModel, rng: np.random.Generator) -> None:
-    """Jitter the key light's position and the scene's ambient level. Schema/plumbing defined now
-    (Milestone 5, since it's just model-array mutation, no rendering dependency) but not yet
-    exercised by any vision code -- nothing calls this until Milestone 7's camera observations."""
+def randomize_lighting(model: mujoco.MjModel, rng: np.random.Generator, nominal_pos: np.ndarray) -> None:
+    """Jitter the key light's position around `nominal_pos` -- NOT the light's current position.
+    `nominal_pos` must be a copy of `model.light_pos[0]` taken once, right after the model loads,
+    before any randomization call has touched it (same reasoning as randomize_object_friction's
+    own nominal-baseline docstring: jittering around the current value compounds into unbounded
+    drift across repeated calls, e.g. many episode resets over a long-running session)."""
     cfg = _load_scene_config()["lighting"]
     jitter = cfg["key_light_pos_jitter_m"]
-    model.light_pos[0] = model.light_pos[0] + rng.uniform(-jitter, jitter, size=3)
+    model.light_pos[0] = nominal_pos + rng.uniform(-jitter, jitter, size=3)
     lo, hi = cfg["ambient_range"]
     model.light_ambient[0, :] = rng.uniform(lo, hi)

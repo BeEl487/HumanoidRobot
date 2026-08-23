@@ -1,0 +1,3 @@
+# Only needed for --real-hardware (talking to the Teensy over USB serial).
+# Simulated mode (the default) needs no third-party packages.
+pyserial>=3.5

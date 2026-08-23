@@ -26,9 +26,20 @@ from sim_env.rgbd_vision_wrapper import RGBDVisionWrapper
 from sim_env.suction_pick_place_env import SuctionPickPlaceEnv, ENV_CONFIG_PATH
 from generate_camera_dashboard import generate_dashboard  # noqa: E402
 
-LIVE_TICK_SECONDS = 0.33  # ~3 updates/sec -- 1.0 read as too slow/choppy for a "live" view
+LIVE_TICK_SECONDS = 0.15  # ~6-7 updates/sec -- 0.33 read as not fast enough for a "live" view
 LIVE_RESET_SECONDS = 10.0
 LIVE_CAMERAS = ("external", "head_camera")
+MANIFEST_TOUCH_SECONDS = 30.0  # RUN_CONVENTION.md's own "not currently training" staleness window
+PROGRESS_PRINT_SECONDS = 10.0  # plain stdout heartbeat so a tailed run log shows it's alive well
+                                 # before the first log_freq/eval_freq row lands
+
+
+def _fmt_eta(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, seconds = divmod(seconds, 60)
+    return f"{minutes}m{seconds:02d}s"
 
 
 def eval_env(env_config_path: pathlib.Path = ENV_CONFIG_PATH, enable_camera_occlusion_penalty: bool = True,
@@ -138,6 +149,12 @@ class RGBDArtifactCallback(BaseCallback):
         self.touch_only_mode = touch_only_mode
         self.log_freq, self.eval_freq, self.analysis_freq = cfg["log_freq"], cfg["eval_freq"], cfg["analysis_freq"]
         self.video_freq = cfg.get("video_freq", self.eval_freq)
+        # Wall-clock trigger for the checkpoint/eval/video cycle, alongside eval_freq/video_freq
+        # above -- whichever fires first runs a cycle (see _on_step). None disables it. See
+        # train_ppo_pick_place.py's PeriodicArtifactCallback for the same pattern/reasoning.
+        self.eval_interval_seconds = cfg.get("eval_interval_seconds", 300.0)
+        self.checkpoint_request_path = run_dir / "CHECKPOINT_REQUEST.flag"
+        self._last_cycle_time = time.time()
         self.metrics = self_monitor.MetricsLogger(run_dir / "metrics_log.csv")
         self.task_metrics = TaskMetricsLogger(run_dir / "task_logs" / f"{task_name}.csv", task_name=task_name, run_name=run_dir.name)
         self.recent_rewards, self.recent_success = deque(maxlen=100), deque(maxlen=100)
@@ -152,6 +169,22 @@ class RGBDArtifactCallback(BaseCallback):
             self._curriculum_cfg = yaml.safe_load(f).get("curriculum", {})
         (run_dir / "checkpoints").mkdir(parents=True, exist_ok=True)
         (run_dir / "videos").mkdir(exist_ok=True); (run_dir / "trajectories").mkdir(exist_ok=True)
+
+        # Write manifest.json immediately, before any real checkpoint exists: discovery.py's
+        # _discover_mujoco_manifest skips any run dir without one entirely, so without this a
+        # freshly-launched run is invisible in the dashboard's run list until the first eval/video
+        # cycle (eval_freq=20000 steps -- several minutes to tens of minutes away) instead of
+        # showing up right when the process starts.
+        manifest_path = run_dir / "manifest.json"
+        if not manifest_path.is_file():
+            manifest_path.write_text(json.dumps({
+                "sim_engine": "mujoco",
+                "total_timesteps_target": total_steps,
+                "last_updated": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "checkpoints": [],
+            }, indent=2))
+        self._last_manifest_touch = 0.0
+        self._last_progress_print = 0.0
 
         # Live Training View support (RUN_CONVENTION.md #3/#4): a persistent single env + renderer,
         # separate from the SubprocVecEnv training workers, stepped with the model's *current*
@@ -184,11 +217,50 @@ class RGBDArtifactCallback(BaseCallback):
         )
         return obs
 
+    def _avg_reward(self) -> str:
+        return f"{np.mean(self.recent_rewards):+.1f}" if self.recent_rewards else "n/a"
+
+    def _eta_note(self) -> str:
+        reward = f"reward(100ep) {self._avg_reward()}"
+        if not self.fps:
+            return f"{reward} — estimating time to next log..."
+        log_eta = (self.log_freq - (self.num_timesteps - self.last_log)) / self.fps
+        ckpt_eta = (self.eval_freq - (self.num_timesteps - self.last_eval)) / self.fps
+        return f"{reward} — next log in ~{_fmt_eta(log_eta)}, next checkpoint in ~{_fmt_eta(ckpt_eta)}"
+
+    def _print_progress(self) -> None:
+        """Plain stdout heartbeat -- step + reward only, on a fixed cadence independent of SB3's
+        own per-iteration verbose table, so a tailed run log shows the process is alive without
+        having to parse that table's noisier per-update dump."""
+        now = time.time()
+        if now - self._last_progress_print < PROGRESS_PRINT_SECONDS:
+            return
+        self._last_progress_print = now
+        print(f"[progress] step={self.num_timesteps:,} reward(100ep)={self._avg_reward()}", flush=True)
+
+    def _touch_manifest(self) -> None:
+        """Cheap last_updated bump (no eval/video/checkpoint) so the dashboard's run list keeps
+        seeing this run as freshly-updated between real checkpoint cycles, on the same ~30s
+        cadence RUN_CONVENTION.md uses to judge "actively training" elsewhere."""
+        now = time.time()
+        if now - self._last_manifest_touch < MANIFEST_TOUCH_SECONDS:
+            return
+        self._last_manifest_touch = now
+        manifest_path = self.run_dir / "manifest.json"
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return
+        manifest["last_updated"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        manifest_path.write_text(json.dumps(manifest, indent=2))
+
     def _live_tick(self) -> None:
         now = time.time()
         if now - self._live_last_tick < LIVE_TICK_SECONDS:
             return
         self._live_last_tick = now
+        self._touch_manifest()
+        self._print_progress()
 
         force_reset = (
             datetime.datetime.now(datetime.timezone.utc) - self._live_episode_started
@@ -219,6 +291,7 @@ class RGBDArtifactCallback(BaseCallback):
         write_live_status(
             self.run_dir, sim_engine="mujoco", step=self.num_timesteps,
             cameras=list(LIVE_CAMERAS), episode_started=self._live_episode_started,
+            note=self._eta_note(),
         )
 
     def _on_step(self) -> bool:
@@ -271,11 +344,21 @@ class RGBDArtifactCallback(BaseCallback):
                 "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()}
             self.metrics.log_row(row)
             self.task_metrics.log_row(row)
-        if self.num_timesteps - self.last_eval >= self.eval_freq or self.num_timesteps - self.last_video >= self.video_freq:
-            if self.num_timesteps - self.last_eval >= self.eval_freq:
-                self.last_eval = self.num_timesteps
+        due_by_time = self.eval_interval_seconds is not None and time.time() - self._last_cycle_time >= self.eval_interval_seconds
+        requested = self._checkpoint_requested()
+        if self.num_timesteps - self.last_eval >= self.eval_freq or self.num_timesteps - self.last_video >= self.video_freq or due_by_time or requested:
+            self.last_eval = self.num_timesteps
             self.last_video = self.num_timesteps
             self._cycle(final=False)
+            # Stamped *after* the cycle finishes, not before: _cycle() (10 eval episodes + 2 video
+            # renders, each with double RGBD renders) routinely takes longer than
+            # eval_interval_seconds itself at this project's rendering cost. Stamping beforehand
+            # made due_by_time re-trigger almost immediately on the very next _on_step once a cycle
+            # finished, since the elapsed-time check already exceeded the interval by the time
+            # control returned here -- observed as approach_v4 checkpointing every ~768 steps (one
+            # PPO iteration) instead of every eval_freq=20000, spending nearly all wall-clock time
+            # evaluating instead of training.
+            self._last_cycle_time = time.time()
         if self.num_timesteps - self.last_analysis >= self.analysis_freq:
             self.last_analysis = self.num_timesteps
             window = self_monitor.analyze_window(self.run_dir / "metrics_log.csv", self.num_timesteps, self.cfg["stall_window_steps"])
@@ -284,6 +367,16 @@ class RGBDArtifactCallback(BaseCallback):
             if stalled:
                 self._cycle(final=True); (self.run_dir / "STALL_DETECTED.flag").write_text(f"stalled at {self.num_timesteps}\n")
                 return False
+        return True
+
+    def _checkpoint_requested(self) -> bool:
+        """Consumes the dashboard's "Checkpoint now" request flag (see __init__) if present."""
+        if not self.checkpoint_request_path.is_file():
+            return False
+        try:
+            self.checkpoint_request_path.unlink()
+        except OSError:
+            pass
         return True
 
     def _cycle(self, final: bool) -> None:

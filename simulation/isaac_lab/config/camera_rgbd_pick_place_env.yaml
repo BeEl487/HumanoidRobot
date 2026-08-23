@@ -1,0 +1,28 @@
+# Ported from simulation/config/camera_rgbd_pick_place_train.yaml. Base task reward/curriculum
+# values come from isaac_lab/config/pick_place_env.yaml (same as the MuJoCo task structure, where
+# the RGB-D task reused pick_place_env.yaml and only added camera_occlusion_penalty/radius, both
+# already present there). This file holds only the PPO/vision-specific hyperparameters.
+
+camera:
+  width: 128
+  height: 128
+  # Head camera mount -- rigid to torso, no gimbal (ASSUMPTIONS.md meta-assumption M1). Position/
+  # rotation must be re-solved against the converted USD's torso frame; the MuJoCo scene.xml values
+  # aren't directly reusable since the coordinate convention differs. Placeholder pointed generally
+  # forward/down at the workspace -- verify against the actual USD before training.
+  offset_pos: [0.05, 0.0, 0.15]
+  offset_rot_wxyz: [0.7071, 0.0, 0.7071, 0.0]
+
+n_envs: 512  # GPU-batched TiledCamera rendering -- far higher than the MuJoCo task's n_envs: 6
+             # (CPU per-process software rendering); tune down if VRAM-limited.
+total_timesteps: 2000000
+learning_rate: 0.0003
+n_steps: 128
+batch_size: 64
+ent_coef: 0.003  # same value/history as camera_rgbd_pick_place_train.yaml -- see that file's
+# entropy-runaway note (rgbd_pp_v9) before raising this on a fresh init.
+features_dim: 128
+policy_kwargs:
+  net_arch:
+    pi: [128, 128]
+    vf: [128, 128]

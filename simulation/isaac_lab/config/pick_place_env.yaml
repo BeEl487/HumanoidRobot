@@ -1,0 +1,93 @@
+# Ported verbatim from simulation/config/pick_place_env.yaml. Values carry the original tuning
+# history (see that file's comments for the "why" behind each number) as the starting point on the
+# new physics backend -- PhysX contact/friction won't numerically match MuJoCo, so re-tuning
+# (especially suction.max_attach_distance_m and the stall/idle velocity thresholds) should be
+# expected, not treated as a bug if first results differ.
+
+active_arm: right
+control_hz: 20
+physics_dt: 0.005          # PhysX default sim dt; decimation below gives the same 20 Hz control rate
+decimation: 10              # physics steps per control step -- with num_envs batching, matching the
+                            # exact 500 Hz of the MuJoCo model is unnecessary; 200 Hz sim / 20 Hz control
+                            # keeps the same 10:1 ratio contract Trajectory-shaping code expects.
+episode_max_steps: 600
+
+max_arm_joint_velocity_rad_s: 2.0944
+
+ready_pose_rad:
+  shoulder_yaw: 0.0
+  shoulder_pitch: -1.0472
+  shoulder_roll: 0.6981
+  elbow: 1.0472
+
+gripper_fixed_pos_frac: 0.5
+
+suction:
+  activation_threshold: 0.2
+  deactivation_threshold: -0.2
+  max_attach_distance_m: 0.03
+  min_attached_steps_before_detach: 5
+
+reward:
+  distance_weight: -3.0
+  close_approach_weight: -8.0
+  close_approach_range_m: 0.05
+  attach_bonus: 12.0
+  lift_bonus: 10.0
+  lift_threshold_m: 0.05
+  carry_distance_weight: -0.3
+  carry_distance_weight_after_lift: -3.0
+  attached_idle_penalty: -0.2
+  attached_idle_penalty_after_lift: -0.15
+  carry_progress_tolerance_m: 0.01
+  lift_progress_tolerance_m: 0.002
+  lift_progress_penalty: -0.2
+  stage_transition_bonus: 4.0
+  place_bonus: 30.0
+  step_penalty: -0.01
+  premature_release_penalty: -10.0
+  collision_penalty: -0.05
+  stall_penalty: -0.6
+  stall_velocity_threshold_rad_s: 0.05
+  stall_steps_threshold: 10
+  idle_penalty: -0.3
+  idle_velocity_threshold_rad_s: 0.05
+  idle_steps_threshold: 20
+  cube_disturbance_weight: -2.0
+  disturbance_velocity_threshold_m_s: 0.05
+  wasted_motion_weight: -0.05
+  knockout_penalty: -5.0
+  camera_occlusion_penalty: -1.0
+  camera_occlusion_radius_m: 0.06
+
+curriculum:
+  enabled: true
+  start_attached_prob_initial: 0.6
+  start_attached_prob_final: 0.15
+  start_carrying_prob: 0.05
+  mid_carry_pose_rad:
+    shoulder_yaw: 0.0
+    shoulder_pitch: -1.8498
+    shoulder_roll: 0.0790
+    elbow: 1.9343
+  near_dest_pose_rad:
+    shoulder_yaw: 0.0
+    shoulder_pitch: -1.9289
+    shoulder_roll: 0.9176
+    elbow: 1.5115
+
+success:
+  hold_steps: 10
+  max_speed_m_s: 0.05
+
+failure:
+  table_edge_margin_m: 0.05
+
+# Scene geometry (from simulation/config/pick_place_scene.yaml) -- restated here since the USD
+# scene is authored directly in pick_place_env_cfg.py rather than generated from that YAML.
+scene:
+  source_xy: [0.16, 0.12]
+  destination_xy: [0.16, -0.26]
+  floor_top_z: 0.80
+  table_top_z: 0.78
+  box_inner_size: [0.20, 0.15, 0.08]  # w, depth, h

@@ -52,13 +52,21 @@ policy_kwargs:
 # Parallel MuJoCo envs (SubprocVecEnv), one process each.
 # pp_v9: raised 6->16 -- this run's machine has 20 logical cores / 45GB free RAM (vs. the 8-core
 # machine pp_v1-v8 ran on), and env stepping is the actual throughput bottleneck (MuJoCo physics is
-# CPU-only regardless of the GPU policy-net setting above). Leaves 4 cores free for OS/logging/
+# CPU-only regardless of the GPU policy-net setting above). Left 4 cores free for OS/logging/
 # dashboard rendering/GPU driver overhead.
-n_envs: 16
+# 16->20 (user request, chasing higher fps): uses every logical core, so that headroom is gone --
+# expect more OS/dashboard/GPU-driver contention than pp_v9-v31 saw, and note this is NOT a path to
+# anywhere near e.g. 300 fps; throughput is capped at roughly this core count regardless of n_envs,
+# so this is the practical ceiling for this machine, not a knob that scales further.
+n_envs: 20
 
-# Every this many timesteps: checkpoint + evaluate + render + update the dashboard
-# (training/pick_place/train_ppo_pick_place.py:PeriodicArtifactCallback). Per-run request: 200k.
-eval_freq: 200000
+# Checkpoint + evaluate + render + update the dashboard (PeriodicArtifactCallback) whenever EITHER
+# of these fires, whichever comes first -- plus on demand any time the dashboard's "Checkpoint now"
+# button (Overview run table, right-click a run) touches this run's CHECKPOINT_REQUEST.flag.
+eval_freq: 200000       # ...or this many timesteps have passed since the last cycle
+eval_interval_seconds: 600  # ...or this many wall-clock seconds have passed (user request: prefer
+# a time-based cadence over a step count, since steps-per-second varies a lot with n_envs/hardware).
+# Set to null/~ to disable and rely on eval_freq alone.
 n_eval_episodes: 10
 
 # Self-monitoring pipeline (training/pick_place/self_monitor.py):

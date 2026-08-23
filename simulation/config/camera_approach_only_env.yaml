@@ -1,0 +1,89 @@
+# Gymnasium suction pick-place environment, stripped down to an approach-only reward ablation.
+# Same physical env/task as config/pick_place_env.yaml (see sim_env/suction_pick_place_env.py) --
+# only the reward section differs. Started 2026-08-21 as its own project (see
+# simulation/training/camera_approach_only/) after rgbd_pp_v21 (camera_pick_place project) to
+# isolate whether the full milestone-ladder reward (attach/lift/carry/place bonuses, idle/stall/
+# collision/disturbance/wasted-motion penalties -- see pick_place_rewards.py) was itself confounding
+# the approach behavior. Every reward term except EE-to-cube distance is zeroed here rather than
+# removed from the code, so this reuses SuctionPickPlaceEnv/compute_step_reward unchanged (they
+# index cfg["reward"][...] directly, no .get() defaults) -- only this config's values differ from
+# pick_place_env.yaml's tuned ones.
+
+active_arm: right
+control_hz: 20
+physics_hz: 500 # must match models/mjcf/scene.xml's <option timestep="0.002"/>
+episode_max_steps: 600 # 30s at control_hz=20
+
+max_arm_joint_velocity_rad_s: 2.0944 # 120 deg/s, matches arm joints' URDF velocity limit
+
+ready_pose_rad:
+  shoulder_yaw: 0.0
+  shoulder_pitch: -1.0472
+  shoulder_roll: 0.6981
+  elbow: 1.0472
+
+gripper_fixed_pos_frac: 0.5
+
+suction:
+  # Suction mechanics stay physically active (attach can still happen) even though attaching earns
+  # no reward below -- this config only changes what's rewarded, not the task's physics.
+  activation_threshold: 0.2
+  deactivation_threshold: -0.2
+  max_attach_distance_m: 0.03
+  min_attached_steps_before_detach: 5
+
+# Reward: EE-to-cube distance, plus a close-approach shaping term and touch/attach bonuses so the
+# policy has gradient toward actually closing the last few cm and holding (not just hovering nearby)
+# -- added after approach_v3/v4 plateaued at 0% success despite improving mean distance: with only
+# distance_weight live, reward at 0.10m vs 0.03m (attach threshold) was nearly identical, so PPO had
+# no incentive to cross the attach threshold or hold still for the success window. Every other term
+# compute_step_reward() reads stays zeroed -- see sim_env/pick_place_rewards.py's compute_step_reward.
+reward:
+  distance_weight: -3.0
+  close_approach_weight: -6.0
+  close_approach_range_m: 0.05
+  touch_bonus: 5.0
+  attach_bonus: 15.0
+  lift_bonus: 0.0
+  lift_threshold_m: 0.05
+  lift_bonus_weight: 0.0
+  carry_distance_weight: 0.0
+  carry_distance_weight_after_lift: 0.0
+  attached_idle_penalty: 0.0
+  attached_idle_penalty_after_lift: 0.0
+  carry_progress_tolerance_m: 0.01
+  lift_progress_tolerance_m: 0.002
+  lift_progress_penalty: 0.0
+  stage_transition_bonus: 0.0
+  place_bonus: 0.0
+  step_penalty: 0.0
+  premature_release_penalty: 0.0
+  collision_penalty: 0.0
+  stall_penalty: 0.0
+  stall_velocity_threshold_rad_s: 0.05
+  stall_steps_threshold: 10
+  idle_penalty: 0.0
+  idle_velocity_threshold_rad_s: 0.05
+  idle_steps_threshold: 20
+  idle_progress_window_steps: 40
+  idle_progress_tolerance_m: 0.005
+  cube_disturbance_weight: 0.0
+  disturbance_velocity_threshold_m_s: 0.05
+  wasted_motion_weight: 0.0
+  knockout_penalty: 0.0
+  camera_occlusion_penalty: 0.0
+  camera_occlusion_radius_m: 0.06
+
+# No curriculum -- start_attached/start_carrying shortcuts would spawn episodes already attached/
+# carrying, which earns ~zero reward under this config regardless of policy behavior (those branches
+# of compute_step_reward are all zeroed above), wasting episodes on a task variant this project
+# isn't rewarding. Every episode instead runs the real approach from scratch.
+curriculum:
+  enabled: false
+
+success:
+  hold_steps: 10
+  max_speed_m_s: 0.05
+
+failure:
+  table_edge_margin_m: 0.05
