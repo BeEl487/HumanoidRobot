@@ -20,6 +20,25 @@ The Teensy↔Le Potato host protocol is now decided: newline-delimited JSON over
 shapes. Not needed for this milestone, but is the next protocol layer to implement here once all
 3 buses are listening.
 
+## ODrive CAN console (`pio run -e console`)
+
+Interactive bench tool, separate from the listener: type commands over USB serial and the Teensy
+sends CANSimple frames on CAN1/2/3 (250 kbit/s). Command IDs/payloads checked against the fork's
+`can_simple.cpp` -- see the header of [src/odrive_console.cpp](src/odrive_console.cpp).
+
+```
+pio run -e console -t upload
+pio device monitor -e console
+```
+
+```
+node 0        clear        calib          (wait for heartbeat state=1 IDLE)
+pm            cl           p 0.5          position: go to 0.5 turns
+vm            v 2                         velocity: 2 turns/s
+idle                                      release
+enc / iq / vbus / errs / status / watch 100 / mon on / help
+```
+
 ## Build & flash
 
 Requires [PlatformIO](https://platformio.org/) (CLI or the VS Code extension) and a Teensy 4.1

@@ -132,6 +132,11 @@ off-device, deploy trained policies back onto the robot for on-device inference.
   | CAN 3 | Torso gimbal (+ future additions) | 2, plus the 2 gimbal CANcoders |
 - Role: real-time joint-level control — issues CAN commands to the ODrives, reads back
   heartbeat/encoder/Iq telemetry and CANcoder position, and bridges to the Jetson over USB.
+- **Bench tool (2026-11-19):** `firmware/teensy` env `console` (`src/odrive_console.cpp`) is an
+  interactive serial→CANSimple console covering every command the fork implements (verified
+  against its `can_simple.cpp`: `0x0F` = vel limit only, no linear-count/gain commands, heartbeat
+  = axis_error u32 + axis_state u32 with no position piggyback despite §3's description). Not the
+  production firmware; the receive-only listener remains the default env.
 - **Teensy ↔ Le Potato link protocol (2026-08-23): resolved — newline-delimited JSON over USB
   serial (CDC)**, Teensy as a dumb relay/command executor. Chosen for simplicity/debuggability
   over micro-ROS, matching the Phase 1 "keep it simple, iterate later" approach (§8). Message
