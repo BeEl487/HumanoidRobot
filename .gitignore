@@ -40,3 +40,5 @@ __pycache__/
 *.py[cod]
 *.tfevents.*
 *.log
+odrive_logs/
+tools/STOP
